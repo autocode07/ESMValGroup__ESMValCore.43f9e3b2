@@ -600,7 +600,7 @@ def _apply_multimodel(products, step, debug):
     return products
 
 
-class PreprocessingTask(BaseTask):
+class PreprocessingTask():
     """Task for running the preprocessor."""
 
     def __init__(
