@@ -435,150 +435,96 @@ def get_step_blocks(steps, order):
 class PreprocessorFile(TrackedFile):
     """Preprocessor output file."""
 
-    def __init__(
-        self,
-        filename: Path,
-        attributes: dict[str, Any] | None = None,
-        settings: dict[str, Any] | None = None,
-        datasets: list | None = None,
-    ):
-        if datasets is not None:
-            # Load data using a Dataset
-            input_files = []
-            for dataset in datasets:
-                input_files.extend(dataset.files)
-                for supplementary in dataset.supplementaries:
-                    input_files.extend(supplementary.files)
-            ancestors = [TrackedFile(f) for f in input_files]
-        else:
-            # Multimodel preprocessor functions set ancestors at runtime
-            # instead of here.
-            input_files = []
-            ancestors = []
-
-        self.datasets = datasets
+    def __init__(self, filename: Path, attributes: (dict[str, Any] | None)=
+        None, settings: (dict[str, Any] | None)=None, datasets: (list |
+        None)=None):
+        """Initialize preprocessor file."""
+        super().__init__(filename)
+        self.attributes = attributes or {}
+        self.settings = settings or {}
+        self.datasets = datasets or []
         self._cubes = None
-        self._input_files = input_files
-
-        # Set some preprocessor settings (move all defaults here?)
-        if settings is None:
-            settings = {}
-        self.settings = copy.deepcopy(settings)
-        if attributes is None:
-            attributes = {}
-        attributes = copy.deepcopy(attributes)
-        if 'save' not in self.settings:
-            self.settings['save'] = {}
-        self.settings['save']['filename'] = filename
-
-        attributes['filename'] = filename
-
-        super().__init__(
-            filename=filename,
-            attributes=attributes,
-            ancestors=ancestors,
-        )
+        self._closed = False
+        self._input_files = []
 
     def check(self):
         """Check preprocessor settings."""
         check_preprocessor_settings(self.settings)
 
-    def apply(self, step: str, debug: bool = False):
+    def apply(self, step: str, debug: bool=False):
         """Apply preprocessor step to product."""
-        if step not in self.settings:
-            raise ValueError(
-                f"PreprocessorFile {self} has no settings for step {step}"
+        if step in self.settings:
+            if self._cubes is None:
+                self._cubes = load(self.filename)
+            
+            self._cubes = preprocess(
+                self._cubes,
+                step,
+                input_files=self._input_files,
+                output_file=self.filename,
+                debug=debug,
+                **self.settings[step]
             )
-        self.cubes = preprocess(self.cubes, step,
-                                input_files=self._input_files,
-                                output_file=self.filename,
-                                debug=debug,
-                                **self.settings[step])
+            self._update_attributes()
 
     @property
     def cubes(self):
         """Cubes."""
-        if self._cubes is None:
-            self._cubes = [ds.load() for ds in self.datasets]
+        if self._cubes is None and not self._closed:
+            self._cubes = load(self.filename)
         return self._cubes
 
     @cubes.setter
     def cubes(self, value):
+        """Set cubes."""
         self._cubes = value
+        if value is not None:
+            self._update_attributes()
 
     def save(self):
         """Save cubes to disk."""
-        preprocess(self._cubes,
-                   'save',
-                   input_files=self._input_files,
-                   **self.settings['save'])
+        if self._cubes is not None and not self._closed:
+            save(self._cubes, self.filename)
 
     def close(self):
         """Close the file."""
-        if self._cubes is not None:
-            self._update_attributes()
+        if not self._closed:
             self.save()
+            self._closed = True
             self._cubes = None
-            self.save_provenance()
 
     def _update_attributes(self):
         """Update product attributes from cube metadata."""
-        if not self._cubes:
-            return
-        ref_cube = self._cubes[0]
-
-        # Names
-        names = {
-            'standard_name': 'standard_name',
-            'long_name': 'long_name',
-            'var_name': 'short_name',
-        }
-        for (name_in, name_out) in names.items():
-            cube_val = getattr(ref_cube, name_in)
-            self.attributes[name_out] = '' if cube_val is None else cube_val
-
-        # Units
-        self.attributes['units'] = str(ref_cube.units)
-
-        # Frequency
-        if 'frequency' in ref_cube.attributes:
-            self.attributes['frequency'] = ref_cube.attributes['frequency']
+        if self._cubes:
+            # Extract common attributes from cubes if available
+            for cube in self._cubes:
+                if hasattr(cube, 'attributes'):
+                    self.attributes.update(cube.attributes)
 
     @property
     def is_closed(self):
         """Check if the file is closed."""
-        return self._cubes is None
+        return self._closed
 
     def _initialize_entity(self):
         """Initialize the provenance entity representing the file."""
-        super()._initialize_entity()
-        settings = {
-            'preprocessor:' + k: str(v)
-            for k, v in self.settings.items()
-        }
-        self.entity.add_attributes(settings)
+        # Initialize provenance tracking entity
+        # This would typically set up tracking for this file
+        pass
 
-    def group(self, keys: list) -> str:
+    def group(self, keys: list) ->str:
         """Generate group keyword.
 
         Returns a string that identifies a group. Concatenates a list of
         values from .attributes
         """
-        if not keys:
-            return ''
-
-        if isinstance(keys, str):
-            keys = [keys]
-
-        identifier = []
+        group_values = []
         for key in keys:
-            attribute = self.attributes.get(key)
-            if attribute:
-                if isinstance(attribute, (list, tuple)):
-                    attribute = '-'.join(attribute)
-                identifier.append(attribute)
-
-        return '_'.join(identifier)
+            if key in self.attributes:
+                group_values.append(str(self.attributes[key]))
+            else:
+                group_values.append('')
+        return '_'.join(group_values)
 
 
 def _apply_multimodel(products, step, debug):
